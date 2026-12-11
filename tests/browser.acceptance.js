@@ -11,6 +11,170 @@ async function start(mode) {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   return { server, url: "http://127.0.0.1:" + server.address().port };
 }
+async function handover(browser, mode) {
+  const { server, url } = await start(mode),
+    clients = [];
+  try {
+    for (const mobile of [true, true, false, false, false]) clients.push(await session(browser, mobile));
+    const [origin, receiver, field, peer, oversight] = clients;
+    await origin.page.goto(url + "/field");
+    const created = await api(origin.page, "action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Operation-Id": "handover-browser-0001" },
+      body: JSON.stringify({
+        action: "observe",
+        actor: "ranger",
+        revision: 0,
+        minute: 490,
+        source: "合成巡护",
+        point: "M-A",
+        observed: 480,
+        summary: "合成步道边界发现重复踩踏痕迹",
+        evidence: { name: "巡护摘要", kind: "field-note", body: "本地合成证据，不含实地坐标" },
+      }),
+    });
+    const id = created.data.id;
+    await api(origin.page, "action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Operation-Id": "handover-browser-0002" },
+      body: JSON.stringify({
+        action: "investigate",
+        actor: "county",
+        id,
+        revision: 1,
+        minute: 491,
+        summary: "属地开始合成调查",
+      }),
+    });
+    await origin.step(
+      "原岗位在属地列表发出移交",
+      async (page) => {
+        await page.goto(url + "/county");
+        await page.getByRole("table", { name: "联办案卷", exact: true }).waitFor();
+        const early = await page.evaluate(() =>
+          performance.getEntriesByType("resource").filter((row) => new URL(row.name).pathname === "/api/case").length,
+        );
+        assert.equal(early, 0);
+        await button(page, "办理 " + id).click();
+        await page.getByLabel("接收岗位").selectOption("territory");
+        await page.getByLabel("移交说明").fill("移交属地执法二组继续核查");
+        await button(page, "发出移交").click();
+        await page.getByText("已发出移交，等待接收岗位确认交割").waitFor();
+        await page.getByRole("button", { name: "刷新联办案卷", exact: true }).click();
+        const row = page.locator("tr").filter({ hasText: id });
+        await row.getByText("待接收").waitFor();
+      },
+      { navigation: true },
+    );
+    await receiver.step(
+      "接收岗位先看到待接收提示并确认交割",
+      async (page) => {
+        await page.goto(url + "/county?post=territory");
+        await button(page, "办理 " + id).click();
+        await page.getByText(/移交尚未交割：承办权仍在属地执法/).waitFor();
+        assert.equal(await button(page, "确认调查").count(), 0);
+        await page.getByLabel("交割确认").fill("核对原取证封印无误");
+        await button(page, "确定交割").click();
+        await page.getByText("已确认 · 第 4 版").waitFor();
+        await page.getByText(/已确认交割，承办权在本岗位/).waitFor();
+        await page.getByRole("table", { name: "原岗位已作出的决定", exact: true }).waitFor();
+        const opened = await api(page, "case?id=" + id + "&actor=territory");
+        assert.equal(opened.data.handover.evidenceUsable, true);
+        assert.equal(opened.data.permissions.next.some((row) => row.action === "settle"), false);
+        assert.equal(opened.data.permissions.next.some((row) => row.action === "assess"), true);
+        assert.ok(opened.data.originDecisions.some((row) => row.action === "investigate"));
+      },
+      { navigation: true },
+    );
+    await origin.step(
+      "原部门先打开调查再发现移交已成立",
+      async (page) => {
+        await page.goto(url + "/county");
+        await button(page, "办理 " + id).click();
+        await page.getByText(/移交已交割，承办权已转至接收岗位/).waitFor();
+        assert.equal(await button(page, "确认调查").count(), 0);
+        const current = await api(page, "case?id=" + id + "&actor=county");
+        assert.equal(current.data.authority, "territory");
+        assert.equal(current.data.handover.priorWindowVoid, true);
+      },
+      { navigation: true },
+    );
+    await receiver.step(
+      "接收岗位以同一案号提交调查",
+      async (page) => {
+        await page.goto(url + "/county?post=territory");
+        await button(page, "办理 " + id).click();
+        await page.getByLabel("结论说明").fill("接收组核对原取证后确认属实");
+        await page.locator('input[name="evidenceIds"]').first().check();
+        await button(page, "确认调查").click();
+        await page.getByText("已确认 · 第 5 版").waitFor();
+        const current = await api(page, "case?id=" + id + "&actor=territory");
+        assert.equal(current.data.stage, "dual");
+        assert.equal(current.data.assessment.department, "属地执法二组");
+      },
+      { navigation: true },
+    );
+    await api(origin.page, "action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Operation-Id": "handover-browser-0006" },
+      body: JSON.stringify({
+        action: "observe",
+        actor: "ranger",
+        revision: 5,
+        minute: 500,
+        source: "合成巡护",
+        point: "M-B",
+        observed: 495,
+        summary: "石门坳合成点新增线索",
+        evidence: { name: "第二份巡护摘要", kind: "field-note", body: "另一处合成证据" },
+      }),
+    });
+    const second = await api(origin.page, "case?id=C0002&actor=county");
+    await api(origin.page, "action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Operation-Id": "handover-browser-0007" },
+      body: JSON.stringify({
+        action: "transfer",
+        actor: "county",
+        id: second.data.id,
+        revision: 6,
+        minute: 501,
+        to: "territory",
+        note: "第二件移交尚未被接收",
+      }),
+    });
+    await oversight.step(
+      "监管核查决定归属与无人接手案卷",
+      async (page) => {
+        await page.goto(url + "/oversight");
+        await page.getByRole("table", { name: "承办权移交与接手", exact: true }).waitFor();
+        assert.match(
+          await page.getByRole("row", { name: new RegExp(id) }).first().innerText(),
+          /已交割/,
+        );
+        await page.getByRole("table", { name: "仍没人接手", exact: true }).waitFor();
+        const audit = await api(page, "handovers");
+        const done = audit.data.handovers.find((row) => row.id === id);
+        assert.equal(done.statusLabel, "已交割");
+        assert.equal(done.settledByName, "属地执法二组");
+        assert.equal(audit.data.decisions.find((row) => row.id === id).authorityName, "属地执法二组");
+        assert.equal(audit.data.unclaimed.length, 1);
+        assert.equal(audit.data.unclaimed[0].id, "C0002");
+        assert.equal(audit.data.unclaimed[0].takeover, "没人接手");
+      },
+      { navigation: true },
+    );
+    const profiles = await Promise.all(clients.map((item) => item.finish()));
+    for (const profile of profiles) {
+      assert.deepEqual(profile.errors, []);
+      assert.ok(profile.steps.every((row) => !row.overflow));
+    }
+    return { profiles, case: await api(origin.page, "case?id=" + id) };
+  } finally {
+    await Promise.all(clients.map((item) => item.close()));
+    await new Promise((done) => server.close(done));
+  }
+}
 async function api(page, path, options) {
   return page.evaluate(
     async ([path, options]) => {
@@ -177,13 +341,25 @@ const browser = await chromium.launch({
 try {
   const manifest = JSON.parse(await readFile("dist/split/manifest.json", "utf8"));
   const split = await workflow(browser, "split"),
-    single = await workflow(browser, "single");
+    single = await workflow(browser, "single"),
+    splitHandover = await handover(browser, "split"),
+    singleHandover = await handover(browser, "single");
   assert.deepEqual(split.summary, single.summary);
   assert.deepEqual(split.case.data, single.case.data);
+  assert.deepEqual(splitHandover.case.data, singleHandover.case.data);
   const first = split.profiles[0].steps[0],
     bytes = first.scripts.bytes,
     full = single.profiles[0].steps[0].scripts.bytes;
   assert.ok(bytes < full * 0.72);
+  assert.ok(bytes <= 17 * 1024, "属地首屏脚本 " + bytes + " 字节超过 17 KiB");
+  const countyFirst = split.profiles[1].steps.find((step) => step.title === "属地执法结论引用本案证据");
+  const countyCase = await readFile(
+    resolve("dist/split", manifest.chunks.find((row) => row.modules.includes("portal/county.js")).path.slice(1)),
+    "utf8",
+  );
+  assert.ok(Buffer.byteLength(countyCase) <= 17 * 1024, "属地首屏脚本正文 " + Buffer.byteLength(countyCase) + " 字节超过 17 KiB");
+  assert.equal(/import\(["'][^"']*handover/.test(countyCase), true);
+  assert.equal(/"handover[^"]*":\s*function/.test(countyCase), false);
   const files = new Set(
     manifest.chunks
       .filter((row) => first.scripts.rows.some((item) => item.path === row.path))
@@ -197,6 +373,7 @@ try {
     "portal/case-detail.js",
   ])
     assert.equal(files.has(file), false);
+  for (const profile of [...splitHandover.profiles, ...singleHandover.profiles]) assert.deepEqual(profile.errors, []);
   assert.ok(
     split.profiles[0].steps.some((step) =>
       step.api.rows.some((row) => row.path === "/api/evidence-body"),
@@ -209,6 +386,7 @@ try {
         firstScreen: { split: bytes, single: full },
         split: split.profiles,
         single: single.profiles,
+        handover: { split: splitHandover.profiles, single: singleHandover.profiles },
         summary: split.summary,
       },
       null,

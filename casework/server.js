@@ -89,13 +89,18 @@ export function createApp(webRoot, dbPath = ":memory:") {
         );
       if (path === "/api/integrity") return send(res, integrity(state));
       if (path === "/api/reconciliation") return send(res, reconcile(state));
+      if (path === "/api/handovers") {
+        const audit = reconcile(state);
+        return send(res, { revision: state.revision, handovers: audit.handovers, unclaimed: audit.unclaimed, decisions: audit.decisions });
+      }
       if (path === "/api/stages")
         return send(res, {
           revision: state.revision,
           stages: stageMovement(state),
         });
       if (path === "/api/events") return send(res, { revision: state.revision, events: state.events });
-      if (path === "/api/case") return send(res, detail(state, p.get("id")));
+      if (path === "/api/case")
+        return send(res, detail(state, p.get("id"), { actor: p.get("actor") || undefined }));
       if (path === "/api/evidence")
         return send(
           res,

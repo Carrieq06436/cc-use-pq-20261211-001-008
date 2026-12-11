@@ -5,6 +5,14 @@ import { clone } from "./state.js";
 import { freeze } from "./report.js";
 import { postReceipt } from "./financial.js";
 import { sourceReview } from "../intake/triage.js";
+import {
+  AUTHORITY_ACTIONS,
+  authorityOf,
+  handoverSnapshot,
+  isLocal,
+  latestHandover,
+  nameOf,
+} from "./authority.js";
 
 function actor(state, raw, capability) {
   const person = choose(departments, raw.actor, "办理部门");
@@ -13,7 +21,16 @@ function actor(state, raw, capability) {
 }
 function getCase(state, id) {
   assertThat(typeof id === "string" && Object.hasOwn(state.cases, id), "case", "找不到线索案卷", 404);
-  return state.cases[id];
+  const record = state.cases[id];
+  record.handovers ??= [];
+  return record;
+}
+function authorityCheck(record, actorId) {
+  if (!isLocal(actorId)) return;
+  const authority = authorityOf(record);
+  assertThat(authority === actorId, "authority", "承办权在" + nameOf(authority) + "，本岗位不能作出当前决定", 409, {
+    authority,
+  });
 }
 function phase(item, expected) {
   assertThat(item.stage === expected, "stage", "案卷已推进，请刷新", 409, {
@@ -33,6 +50,8 @@ function observation(state, raw) {
     reporter: item.name,
     summary: text(raw.summary, "线索说明"),
     stage: "signal",
+    authority: "county",
+    handovers: [],
     evidence: [evidence],
     evidenceSeal: null,
     investigation: null,
@@ -58,6 +77,7 @@ function addEvidence(state, raw) {
 function investigate(state, raw) {
   const item = actor(state, raw, "assess"),
     record = getCase(state, raw.id);
+  authorityCheck(record, raw.actor);
   phase(record, "signal");
   record.investigation = {
     department: item.name,
@@ -70,6 +90,7 @@ function investigate(state, raw) {
 function assess(state, raw) {
   const item = actor(state, raw, "assess"),
     record = getCase(state, raw.id);
+  authorityCheck(record, raw.actor);
   assertThat(["signal", "investigating"].includes(record.stage), "stage", "案卷已推进，请刷新", 409);
   assertThat(outcomes.includes(raw.outcome), "outcome", "需要有效调查结论");
   assertThat(raw.evidenceIds && Array.isArray(raw.evidenceIds) && raw.evidenceIds.length > 0, "evidence", "调查必须引用至少一项证据");
@@ -91,6 +112,7 @@ function assess(state, raw) {
 function fine(state, raw) {
   const item = actor(state, raw, "fine"),
     record = getCase(state, raw.id);
+  authorityCheck(record, raw.actor);
   phase(record, "dual");
   assertThat(record.assessment?.outcome === "substantiated", "assessment", "须先确认属实调查");
   assertThat(!record.fine, "decision", "行政处理已经核定", 409);
@@ -141,6 +163,7 @@ function recommendation(state, raw) {
 function remedy(state, raw) {
   const item = actor(state, raw, "remedy"),
     record = getCase(state, raw.id);
+  authorityCheck(record, raw.actor);
   phase(record, "remedy");
   assertThat(record.remedy, "remedy", "尚无整改要求");
   record.remedy.progress.push({
@@ -155,6 +178,7 @@ function remedy(state, raw) {
 function collectFine(state, raw) {
   const department = actor(state, raw, "collect-fine"),
     record = getCase(state, raw.id);
+  authorityCheck(record, raw.actor);
   postReceipt(record, "fine", raw, department.name);
   return record;
 }
@@ -196,6 +220,46 @@ function close(state, raw) {
   record.stage = "closed";
   return record;
 }
+function transfer(state, raw) {
+  const item = actor(state, raw, "assess"),
+    record = getCase(state, raw.id);
+  authorityCheck(record, raw.actor);
+  assertThat(["signal", "investigating", "dual", "remedy"].includes(record.stage), "stage", "此阶段不能移交承办权", 409);
+  const latest = latestHandover(record);
+  assertThat(!latest || latest.status === "settled", "handover", "上一笔移交尚未交割", 409);
+  const to = choose(departments, raw.to, "接收岗位");
+  assertThat(isLocal(raw.to), "role", "接收岗位必须具备属地承办权", 422);
+  assertThat(raw.to !== raw.actor, "role", "不能移交给同一岗位", 422);
+  const note = typeof raw.note === "string" && raw.note.trim() ? text(raw.note, "移交说明", 180) : "合成案卷承办权移交";
+  record.handovers.push({
+    sequence: record.handovers.length + 1,
+    from: raw.actor,
+    to: raw.to,
+    status: "pending",
+    note,
+    sentMinute: raw.minute,
+    snapshot: handoverSnapshot(record),
+    settled: null,
+  });
+  return record;
+}
+function settle(state, raw) {
+  const item = actor(state, raw, "assess"),
+    record = getCase(state, raw.id);
+  const latest = latestHandover(record);
+  assertThat(latest && latest.status === "pending", "handover", "没有待交割的移交", 409);
+  assertThat(latest.to === raw.actor, "role", "只能由接收岗位确认交割", 403);
+  latest.status = "settled";
+  latest.settled = {
+    department: item.name,
+    minute: raw.minute,
+    summary: typeof raw.summary === "string" && raw.summary.trim() ? text(raw.summary, "交割确认", 180) : "接收岗位确认交割",
+    completedAtSettle: handoverSnapshot(record).completed,
+  };
+  latest.snapshot = handoverSnapshot(record);
+  record.authority = latest.to;
+  return record;
+}
 function publish(state, raw) {
   actor(state, raw, "publish");
   const report = freeze(state, raw);
@@ -220,6 +284,8 @@ const handlers = {
   tick,
   collectFine,
   collectRescue,
+  transfer,
+  settle,
 };
 export function apply(before, raw) {
   assertThat(raw.revision === before.revision, "stale", "案卷状态已更新，请刷新", 409, { revision: before.revision });

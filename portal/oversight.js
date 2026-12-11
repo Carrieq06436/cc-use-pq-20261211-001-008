@@ -119,7 +119,11 @@ export async function show(root, signal) {
   const sender = submitter({ feedback, signal, onSuccess: reload });
   async function reload() {
     const serial = ++generation;
-    const [cases, dashboard] = await Promise.all([get("cases", { signal }), get("dashboard", { signal })]);
+    const [cases, dashboard, audit] = await Promise.all([
+      get("cases", { signal }),
+      get("dashboard", { signal }),
+      get("handovers", { signal }),
+    ]);
     if (signal.aborted || serial !== generation) return;
     const queue = cases.cases.filter((row) => ["dual", "remedy", "review", "closed"].includes(row.stage));
     content.replaceChildren(
@@ -136,6 +140,28 @@ export async function show(root, signal) {
         ["案号", "风险点", "截止", "进度"],
         dashboard.overdue.map((row) => [row.id, row.point, minute(row.deadline), (row.progress ?? 0) + "%"]),
       ),
+      table(
+        "承办权移交与接手",
+        ["案号", "发出", "接收", "状态", "交割岗位", "当前承办"],
+        audit.handovers.map((row) => [
+          row.id,
+          row.fromName,
+          row.toName,
+          row.statusLabel,
+          row.settledByName ?? "—",
+          row.currentName,
+        ]),
+      ),
+      table(
+        "后续决定归属",
+        ["案号", "时点", "决定", "作出岗位", "说明"],
+        audit.decisions.flatMap((row) =>
+          row.decisions.map((item) => [row.id, minute(item.minute), item.label, item.departmentName, item.summary]),
+        ),
+      ),
+      audit.unclaimed.length
+        ? table("仍没人接手", ["案号", "发出岗位", "接收岗位", "发出时点"], audit.unclaimed.map((row) => [row.id, row.fromName, row.toName, minute(row.sentMinute)]))
+        : status("没有待接手的移交。"),
     );
   }
   root.replaceChildren(el("h1", {}, "公益监督"), feedback, content);

@@ -36,8 +36,9 @@ export function submitter({ feedback, onSuccess, signal }) {
       });
       pending = null;
       if (signal.aborted) return;
-      feedback.replaceChildren(status("已确认 · 第 " + result.revision + " 版"));
       await onSuccess(result);
+      if (signal.aborted) return;
+      feedback.replaceChildren(status("已确认 · 第 " + result.revision + " 版"));
     } catch (error) {
       if (signal.aborted) return;
       if (!(error instanceof TypeError)) pending = null;

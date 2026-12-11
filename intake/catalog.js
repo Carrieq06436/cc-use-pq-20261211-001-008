@@ -4,6 +4,10 @@ export const departments = {
     name: "属地执法",
     can: ["assess", "evidence", "fine", "remedy", "collect-fine"],
   },
+  territory: {
+    name: "属地执法二组",
+    can: ["assess", "evidence", "fine", "remedy", "collect-fine"],
+  },
   rescue: { name: "救援核算", can: ["cost", "collect-rescue"] },
   oversight: {
     name: "公益监督",
@@ -31,6 +35,8 @@ export const actions = {
   close: "确认闭环",
   collectFine: "登记处罚到账",
   collectRescue: "登记救援到账",
+  transfer: "发出移交",
+  settle: "确定交割",
   publish: "冻结批次",
 };
 export const outcomes = ["substantiated", "unsubstantiated", "inconclusive"];

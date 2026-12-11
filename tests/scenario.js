@@ -94,6 +94,12 @@ export function harness() {
   function close(id) {
     return step("close", { actor: "oversight", id, summary: "案卷完成核对" });
   }
+  function transfer(id, to = "territory", fields = {}) {
+    return step("transfer", { actor: "county", id, to, note: "移交二组继续办理", ...fields });
+  }
+  function settle(id, fields = {}) {
+    return step("settle", { actor: "territory", id, summary: "核对原取证无误", ...fields });
+  }
   return {
     state: () => state,
     step,
@@ -106,5 +112,7 @@ export function harness() {
     remedy,
     verify,
     close,
+    transfer,
+    settle,
   };
 }

@@ -205,6 +205,112 @@ test("HTTP 全流程保留独立双项责任与整改、闭环状态", async (t)
   );
 });
 
+test("HTTP 移交、交割与越权决定在同一账本内可追溯", async (t) => {
+  const { send, get } = await server(t);
+  const created = await take(
+    await send(
+      "/api/action",
+      post({
+        action: "observe",
+        actor: "ranger",
+        revision: 0,
+        minute: 490,
+        source: "巡护合成",
+        point: "M-A",
+        observed: 480,
+        summary: "移交线索",
+        evidence: { name: "记录 A", kind: "field-note", body: "正文" },
+      }),
+      "handover-operation-0001",
+    ),
+    201,
+  );
+  await take(
+    await send(
+      "/api/action",
+      post(
+        {
+          action: "investigate",
+          actor: "county",
+          id: created.id,
+          revision: 1,
+          minute: 491,
+          summary: "开始合成调查",
+        },
+        "handover-operation-0002",
+      ),
+    ),
+    201,
+  );
+  await take(
+    await send(
+      "/api/action",
+      post(
+        {
+          action: "transfer",
+          actor: "county",
+          id: created.id,
+          revision: 2,
+          minute: 492,
+          to: "territory",
+          note: "移交二组核查",
+        },
+        "handover-operation-0003",
+      ),
+    ),
+    201,
+  );
+  const pending = await get("case?id=" + created.id + "&actor=territory");
+  assert.equal(pending.authority, "county");
+  assert.equal(pending.handover.latest.status, "pending");
+  assert.ok(pending.permissions.blocked.some((row) => row.action === "assess"));
+  await take(
+    await send(
+      "/api/action",
+      post(
+        {
+          action: "assess",
+          actor: "territory",
+          id: created.id,
+          revision: 3,
+          minute: 493,
+          outcome: "substantiated",
+          summary: "越权结论",
+          evidenceIds: ["E0001"],
+        },
+        "handover-operation-0004",
+      ),
+    ),
+    409,
+    "authority",
+  );
+  await take(
+    await send(
+      "/api/action",
+      post(
+        {
+          action: "settle",
+          actor: "territory",
+          id: created.id,
+          revision: 3,
+          minute: 493,
+          summary: "确认接手",
+        },
+        "handover-operation-0005",
+      ),
+    ),
+    201,
+  );
+  const settled = await get("case?id=" + created.id + "&actor=county");
+  assert.equal(settled.authority, "territory");
+  assert.equal(settled.handover.priorWindowVoid, true);
+  assert.equal(settled.permissions.holdsAuthority, false);
+  const audit = await get("reconciliation");
+  assert.equal(audit.handovers.length, 1);
+  assert.equal(audit.handovers[0].statusLabel, "已交割");
+  assert.equal(audit.unclaimed.length, 0);
+});
+
 test("HTTP 处理不良请求且拒绝回滚，操作号可以在有效内容下重用", async (t) => {
   const { send, get } = await server(t);
   await take(

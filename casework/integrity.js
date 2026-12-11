@@ -11,6 +11,11 @@ function recordCheck(record) {
   if (record.stage === "remedy" && (!record.fine || !record.rescue || !record.remedy)) issues.push("整改阶段缺少双责任或整改要求");
   if (record.stage === "closed" && !record.review) issues.push("闭环案卷缺少监督复核结论");
   if (record.assessment?.outcome === "substantiated" && (!record.fine || !record.rescue)) issues.push("属实案卷缺少双项责任核定");
+  const pending = record.handovers?.filter((row, index) => index > 0 && record.handovers[index - 1].status !== "settled");
+  if (pending?.length) issues.push("移交未交割即再次发出");
+  const latest = record.handovers?.at(-1);
+  if (latest?.status === "pending" && record.authority !== latest.from) issues.push("移交待接收但承办权已变更");
+  if (latest?.status === "settled" && record.authority !== latest.to) issues.push("移交已交割但承办权未变更");
   return { id: record.id, ok: issues.length === 0, issues };
 }
 export function integrity(state) {
